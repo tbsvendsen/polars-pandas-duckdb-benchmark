@@ -18,7 +18,7 @@ from benchmark.operations import (
     get_anti_exclude,
     make_lookups,
 )
-from benchmark.runner import MachineInfo, TimingResult, run_benchmark
+from benchmark.runner import MachineInfo, TimingResult, run_benchmark, validate_answers
 from benchmark.visualize import (
     plot_grouped_bar,
     plot_heatmap,
@@ -55,9 +55,10 @@ def _dispatch(
     path: Path,
     pl_lookup: Any,
     pd_lookup: Any,
+    db_lookup: Any,
     pl_exclude: Any,
     pd_exclude: Any,
-    exclude_keys: list[str],
+    db_exclude: Any,
 ) -> Any:
     func = OP_REGISTRY[op][engine]
 
@@ -71,14 +72,14 @@ def _dispatch(
 
     if op in JOIN_OPS:
         if engine == "duckdb":
-            return func(path)
+            return func(path, db_lookup)
         if engine == "polars":
             return func(pl_df, pl_lookup)
         return func(pd_df, pd_lookup)
 
     if op == "join_anti":
         if engine == "duckdb":
-            return func(path, exclude_keys)
+            return func(path, db_exclude)
         if engine == "polars":
             return func(pl_df, pl_exclude)
         return func(pd_df, pd_exclude)
@@ -91,7 +92,7 @@ def run_all(
     data_dir: Path,
     results_dir: Path,
     size: str = "small",
-    rounds: int = 7,
+    rounds: int = 5,
 ) -> list[TimingResult]:
     dataset_names = DATASET_FILTER.get(size, [size])
     specs = [s for s in SPECS if s.name in dataset_names]
@@ -106,10 +107,11 @@ def run_all(
         pd_df = load_pandas(path)
         n = spec.n_rows
 
-        pl_lookup, pd_lookup = make_lookups(pl_df, pd_df)
-        pl_exclude, pd_exclude, exclude_keys = get_anti_exclude(pl_df, pd_df)
+        pl_lookup, pd_lookup, db_lookup = make_lookups(pl_df, pd_df, path)
+        pl_exclude, pd_exclude, db_exclude = get_anti_exclude(pl_df, pd_df)
 
         for op in all_ops:
+            answers: dict[str, Any] = {}
             for engine in ENGINES:
                 print(
                     f"  {op:25s} {engine:8s}",
@@ -125,10 +127,12 @@ def run_all(
                     path,
                     pl_lookup,
                     pd_lookup,
+                    db_lookup,
                     pl_exclude,
                     pd_exclude,
-                    exclude_keys,
+                    db_exclude,
                 )
+                answers[engine] = bench_fn()
                 result = run_benchmark(
                     op, engine, spec.name, bench_fn, n, rounds=rounds
                 )
@@ -137,6 +141,8 @@ def run_all(
                     f"{result.median_seconds * 1000:8.1f} ms"
                     f" (IQR {result.iqr_seconds * 1000:.1f} ms)"
                 )
+            if not validate_answers(answers):
+                print(f"  WARNING: engines disagree on row count for {op}")
 
     return all_results
 
@@ -148,7 +154,7 @@ def main() -> None:
         choices=["small", "medium", "large", "all"],
         default="small",
     )
-    parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--results-dir", type=Path, default=Path("results"))
     args = parser.parse_args()

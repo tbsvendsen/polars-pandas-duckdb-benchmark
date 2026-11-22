@@ -9,6 +9,20 @@ import duckdb
 import pandas as pd
 import polars as pl
 
+
+def _safe_path(path: Path) -> str:
+    """Escape a path for use in DuckDB SQL strings."""
+    return str(path).replace("'", "''")
+
+
+def _make_lookup_duckdb(path: Path) -> duckdb.DuckDBPyRelation:
+    """Pre-compute the lookup table as a DuckDB relation."""
+    safe = _safe_path(path)
+    return duckdb.sql(f"""
+        SELECT group_key, ROW_NUMBER() OVER () AS lookup_id
+        FROM (SELECT DISTINCT group_key FROM read_parquet('{safe}'))
+    """)
+
 # --- Groupby low cardinality ---
 
 
@@ -29,12 +43,13 @@ def groupby_pandas(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def groupby_duckdb(path: Path) -> pd.DataFrame:
+    safe = _safe_path(path)
     return duckdb.sql(f"""
         SELECT group_key,
                SUM(amount) AS total,
                AVG(amount) AS avg,
                SUM(quantity) AS qty_sum
-        FROM read_parquet('{path}')
+        FROM read_parquet('{safe}')
         GROUP BY group_key
     """).fetchdf()
 
@@ -56,11 +71,12 @@ def groupby_high_card_pandas(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def groupby_high_card_duckdb(path: Path) -> pd.DataFrame:
+    safe = _safe_path(path)
     return duckdb.sql(f"""
         SELECT group_key_2,
                SUM(amount) AS total,
                COUNT(*) AS cnt
-        FROM read_parquet('{path}')
+        FROM read_parquet('{safe}')
         GROUP BY group_key_2
     """).fetchdf()
 
@@ -86,14 +102,13 @@ def join_inner_pandas(df: pd.DataFrame, lookup: pd.DataFrame) -> pd.DataFrame:
     return df.merge(lookup, on="group_key", how="inner")
 
 
-def join_inner_duckdb(path: Path) -> pd.DataFrame:
+def join_inner_duckdb(
+    path: Path, lookup: duckdb.DuckDBPyRelation,
+) -> pd.DataFrame:
+    safe = _safe_path(path)
     return duckdb.sql(f"""
-        WITH lookup AS (
-            SELECT DISTINCT group_key, ROW_NUMBER() OVER () AS lookup_id
-            FROM read_parquet('{path}')
-        )
         SELECT t.*, l.lookup_id
-        FROM read_parquet('{path}') t
+        FROM read_parquet('{safe}') t
         INNER JOIN lookup l ON t.group_key = l.group_key
     """).fetchdf()
 
@@ -106,14 +121,13 @@ def join_left_pandas(df: pd.DataFrame, lookup: pd.DataFrame) -> pd.DataFrame:
     return df.merge(lookup, on="group_key", how="left")
 
 
-def join_left_duckdb(path: Path) -> pd.DataFrame:
+def join_left_duckdb(
+    path: Path, lookup: duckdb.DuckDBPyRelation,
+) -> pd.DataFrame:
+    safe = _safe_path(path)
     return duckdb.sql(f"""
-        WITH lookup AS (
-            SELECT DISTINCT group_key, ROW_NUMBER() OVER () AS lookup_id
-            FROM read_parquet('{path}')
-        )
         SELECT t.*, l.lookup_id
-        FROM read_parquet('{path}') t
+        FROM read_parquet('{safe}') t
         LEFT JOIN lookup l ON t.group_key = l.group_key
     """).fetchdf()
 
@@ -127,12 +141,14 @@ def join_anti_pandas(df: pd.DataFrame, exclude: pd.DataFrame) -> pd.DataFrame:
     return merged[merged["_merge"] == "left_only"].drop(columns="_merge")
 
 
-def join_anti_duckdb(path: Path, exclude_keys: list[str]) -> pd.DataFrame:
-    keys_str = ", ".join(f"'{k}'" for k in exclude_keys)
+def join_anti_duckdb(
+    path: Path, exclude: duckdb.DuckDBPyRelation,
+) -> pd.DataFrame:
+    safe = _safe_path(path)
     return duckdb.sql(f"""
-        SELECT *
-        FROM read_parquet('{path}')
-        WHERE group_key NOT IN ({keys_str})
+        SELECT t.*
+        FROM read_parquet('{safe}') t
+        ANTI JOIN exclude ON t.group_key = exclude.group_key
     """).fetchdf()
 
 
@@ -155,10 +171,11 @@ def window_rank_pandas(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def window_rank_duckdb(path: Path) -> pd.DataFrame:
+    safe = _safe_path(path)
     return duckdb.sql(f"""
         SELECT *,
                ROW_NUMBER() OVER (PARTITION BY group_key ORDER BY amount DESC) AS rank
-        FROM read_parquet('{path}')
+        FROM read_parquet('{safe}')
     """).fetchdf()
 
 
@@ -175,13 +192,14 @@ def window_running_sum_pandas(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def window_running_sum_duckdb(path: Path) -> pd.DataFrame:
+    safe = _safe_path(path)
     return duckdb.sql(f"""
         SELECT *,
                SUM(amount) OVER (
                    PARTITION BY group_key ORDER BY date, id
                    ROWS UNBOUNDED PRECEDING
                ) AS running_total
-        FROM read_parquet('{path}')
+        FROM read_parquet('{safe}')
     """).fetchdf()
 
 
@@ -200,9 +218,10 @@ def filter_sort_pandas(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def filter_sort_duckdb(path: Path) -> pd.DataFrame:
+    safe = _safe_path(path)
     return duckdb.sql(f"""
         SELECT *
-        FROM read_parquet('{path}')
+        FROM read_parquet('{safe}')
         WHERE amount > 500 AND quantity > 10
         ORDER BY amount DESC
     """).fetchdf()
@@ -220,25 +239,27 @@ def read_parquet_pandas(path: Path) -> pd.DataFrame:
 
 
 def read_parquet_duckdb(path: Path) -> pd.DataFrame:
-    return duckdb.sql(f"SELECT * FROM read_parquet('{path}')").fetchdf()
+    safe = _safe_path(path)
+    return duckdb.sql(f"SELECT * FROM read_parquet('{safe}')").fetchdf()
 
 
 # --- Helpers ---
 
 
 def make_lookups(
-    pl_df: pl.DataFrame, pd_df: pd.DataFrame
-) -> tuple[pl.DataFrame, pd.DataFrame]:
-    return _make_lookup_polars(pl_df), _make_lookup_pandas(pd_df)
+    pl_df: pl.DataFrame, pd_df: pd.DataFrame, path: Path,
+) -> tuple[pl.DataFrame, pd.DataFrame, duckdb.DuckDBPyRelation]:
+    return _make_lookup_polars(pl_df), _make_lookup_pandas(pd_df), _make_lookup_duckdb(path)
 
 
 def get_anti_exclude(
-    pl_df: pl.DataFrame, pd_df: pd.DataFrame, n: int = 5
-) -> tuple[pl.DataFrame, pd.DataFrame, list[str]]:
+    pl_df: pl.DataFrame, pd_df: pd.DataFrame, n: int = 5,
+) -> tuple[pl.DataFrame, pd.DataFrame, duckdb.DuckDBPyRelation]:
     keys = pl_df.select("group_key").unique().head(n)
     exclude_keys: list[str] = keys["group_key"].to_list()
     pd_exclude = pd_df[pd_df["group_key"].isin(exclude_keys)][["group_key"]]
-    return keys, pd_exclude, exclude_keys
+    db_exclude = duckdb.sql("SELECT UNNEST($1::VARCHAR[]) AS group_key", params=[exclude_keys])
+    return keys, pd_exclude, db_exclude
 
 
 OP_REGISTRY: dict[str, dict[str, Any]] = {

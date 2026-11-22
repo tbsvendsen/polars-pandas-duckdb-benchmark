@@ -10,11 +10,7 @@ from plotly.subplots import make_subplots
 
 from benchmark.runner import MachineInfo, TimingResult
 
-ENGINE_COLORS: dict[str, str] = {
-    "polars": "#4C78A8",
-    "pandas": "#F58518",
-    "duckdb": "#54A24B",
-}
+from benchmark import ENGINE_COLORS
 
 
 def results_to_json(

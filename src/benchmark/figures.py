@@ -9,11 +9,7 @@ from typing import Any
 import matplotlib.pyplot as plt
 import numpy as np
 
-ENGINE_COLORS: dict[str, str] = {
-    "polars": "#4C78A8",
-    "pandas": "#F58518",
-    "duckdb": "#54A24B",
-}
+from benchmark import ENGINE_COLORS
 
 ENGINE_ORDER = ["polars", "pandas", "duckdb"]
 
@@ -291,8 +287,9 @@ def plot_variability(
     ax.legend(loc="upper left")
 
     ax.set_ylabel("Time (ms)")
+    n_rounds = len(data[0]) if data else 0
     ax.set_title(
-        f"Measurement Variability — {dataset} (5 rounds per operation)",
+        f"Measurement Variability — {dataset} ({n_rounds} rounds per operation)",
         fontweight="bold",
     )
     ax.set_ylim(bottom=0)

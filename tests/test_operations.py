@@ -8,6 +8,7 @@ import pandas as pd
 import polars as pl
 
 from benchmark.operations import (
+    _make_lookup_duckdb,
     filter_sort_duckdb,
     filter_sort_pandas,
     filter_sort_polars,
@@ -21,6 +22,7 @@ from benchmark.operations import (
     join_inner_duckdb,
     join_inner_pandas,
     join_inner_polars,
+    join_left_duckdb,
     join_left_pandas,
     join_left_polars,
     make_lookups,
@@ -64,28 +66,29 @@ class TestJoin:
     def test_inner_join_all_engines(
         self, pl_df: pl.DataFrame, pd_df: pd.DataFrame, small_parquet: Path
     ) -> None:
-        pl_lookup, pd_lookup = make_lookups(pl_df, pd_df)
+        pl_lookup, pd_lookup, db_lookup = make_lookups(pl_df, pd_df, small_parquet)
         pl_result = join_inner_polars(pl_df, pl_lookup)
         pd_result = join_inner_pandas(pd_df, pd_lookup)
-        duck_result = join_inner_duckdb(small_parquet)
+        duck_result = join_inner_duckdb(small_parquet, db_lookup)
         assert pl_result.height > 0
         assert len(pd_result) > 0
         assert len(duck_result) > 0
 
     def test_left_join_preserves_row_count(
-        self, pl_df: pl.DataFrame, pd_df: pd.DataFrame
+        self, pl_df: pl.DataFrame, pd_df: pd.DataFrame, small_parquet: Path
     ) -> None:
-        pl_lookup, pd_lookup = make_lookups(pl_df, pd_df)
+        pl_lookup, pd_lookup, db_lookup = make_lookups(pl_df, pd_df, small_parquet)
         assert join_left_polars(pl_df, pl_lookup).height == pl_df.height
         assert len(join_left_pandas(pd_df, pd_lookup)) == len(pd_df)
+        assert len(join_left_duckdb(small_parquet, db_lookup)) == len(pd_df)
 
     def test_anti_join_removes_rows(
         self, pl_df: pl.DataFrame, pd_df: pd.DataFrame, small_parquet: Path
     ) -> None:
-        pl_exclude, pd_exclude, exclude_keys = get_anti_exclude(pl_df, pd_df)
+        pl_exclude, pd_exclude, db_exclude = get_anti_exclude(pl_df, pd_df)
         pl_result = join_anti_polars(pl_df, pl_exclude)
         pd_result = join_anti_pandas(pd_df, pd_exclude)
-        duck_result = join_anti_duckdb(small_parquet, exclude_keys)
+        duck_result = join_anti_duckdb(small_parquet, db_exclude)
         assert pl_result.height < pl_df.height
         assert len(pd_result) < len(pd_df)
         assert len(duck_result) < len(pd_df)
